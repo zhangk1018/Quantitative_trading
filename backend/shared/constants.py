@@ -56,7 +56,6 @@ ALLOWED_SORT_FIELDS = {
     # 财务指标
     'pe_ttm', 'ps', 'ps_ttm', 'dv_ratio', 'dv_ttm',
     'volume_ratio', 'vol_ratio_5',
-    'net_mf_amount', 'net_mf_vol',
     'float_share', 'total_share',
     'turnover_rate_f',
     'consec_up_days',

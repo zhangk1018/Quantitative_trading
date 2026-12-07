@@ -61,6 +61,14 @@ LIMIT_THRESHOLDS = {
     'beijing': 29.95,    # 北交所涨停阈值（理论30%）
 }
 
+# 宽表布尔字段契约数量（2026-12-07 选股导出缺陷）：
+# 导出链路按「布尔字段数」做契约校验，多一个少一个都视为回归。
+# 当前 27 个 = 状态 4 + 突破 2 + 技术形态 14 + MACD 交叉 2 + K线形态 5。
+EXPECTED_BOOL_COLUMN_COUNT = 27
+
+# CCI 覆盖率下限：停牌/次新股不足 14 日会为空，但整列全空即视为采集链路失败。
+CCI_MIN_COVERAGE = 0.8
+
 
 def _build_listed_board_sql(market: str) -> str:
     """构建 listed_board 的 SQL 片段。
@@ -374,6 +382,10 @@ def sync_daily_snapshot(session: Session, target_date: str, market: str = 'cn') 
             logger.warning(f"⚠️ {target_date} 技术形态更新失败（基础数据已保存）: {e}")
             # 技术形态更新失败不阻塞基础数据同步
 
+        # CCI 与契约校验：失败必须回滚并中断，避免「整列空值」再次流入选股导出。
+        _update_cci(session, target_date, market)
+        _validate_snapshot_contract(session, target_date, market)
+
         session.commit()
         logger.info(f"✅ {target_date} 宽表同步完成")
         return row_count
@@ -382,6 +394,143 @@ def sync_daily_snapshot(session: Session, target_date: str, market: str = 'cn') 
         session.rollback()
         logger.error(f"❌ {target_date} 同步失败: {e}")
         raise
+
+
+def _update_cci(session: Session, target_date: str, market: str = 'cn') -> int:
+    """计算并写入 CCI(14)。
+
+    CCI = (TP - MA(TP,14)) / (0.015 * MD)
+      TP = (high + low + close) / 3
+      MD = 14 日内 TP 相对其均值的平均绝对偏差
+
+    2026-12-07：选股导出声明了 cci 字段，但库内一直没有该列/计算，
+    导致导出整列为空。此处按日补齐，样本不足 14 日（次新股/长期停牌）保持 NULL。
+    """
+    sql = text("""
+        WITH win AS (
+            SELECT code,
+                   (high::numeric + low::numeric + close::numeric) / 3.0 AS tp,
+                   ROW_NUMBER() OVER (PARTITION BY code ORDER BY trade_date DESC) AS rn
+            FROM stock_quotes
+            WHERE cycle = '1d' AND market = :market
+              AND trade_date <= :target_date
+              AND trade_date >= CAST(:target_date AS DATE) - INTERVAL '40 days'
+        ),
+        stats AS (
+            SELECT code, COUNT(*) AS n, AVG(tp) AS ma
+            FROM win
+            WHERE rn <= 14
+            GROUP BY code
+        ),
+        dev AS (
+            SELECT w.code, AVG(ABS(w.tp - s.ma)) AS md
+            FROM win w
+            JOIN stats s ON w.code = s.code
+            WHERE w.rn <= 14
+            GROUP BY w.code
+        )
+        UPDATE stock_daily_snapshot snap
+        SET cci = ROUND(((w.tp - s.ma) / NULLIF(0.015 * d.md, 0))::numeric, 2)
+        FROM win w
+        JOIN stats s ON w.code = s.code
+        JOIN dev d ON w.code = d.code
+        WHERE w.rn = 1 AND s.n = 14
+          AND snap.code = w.code
+          AND snap.trade_date = :target_date
+          AND snap.market = :market
+    """)
+    result = session.execute(sql, {'target_date': target_date, 'market': market})
+    logger.info(f"  ✓ CCI(14) 更新完成，影响 {result.rowcount} 行")
+    return result.rowcount
+
+
+def _validate_snapshot_contract(session: Session, target_date: str, market: str = 'cn') -> None:
+    """宽表采集契约断言。
+
+    1) 布尔字段数必须为 27（防止新增/误删布尔列导致导出字段数漂移）；
+    2) cci 覆盖率必须 >= CCI_MIN_COVERAGE（防止再次整列空值）；
+    3) consec_up_days 必须全量非空（连涨 flag 在 API 层由该列派生，见 screener_service）。
+    """
+    actual_bool = session.execute(text("""
+        SELECT COUNT(*) FROM information_schema.columns
+        WHERE table_name = 'stock_daily_snapshot' AND data_type = 'boolean'
+    """)).scalar()
+    if actual_bool != EXPECTED_BOOL_COLUMN_COUNT:
+        raise RuntimeError(
+            f"宽表布尔字段数断言失败: 实际 {actual_bool}，期望 {EXPECTED_BOOL_COLUMN_COUNT}"
+        )
+
+    row = session.execute(text("""
+        SELECT COUNT(*) AS total,
+               COUNT(cci) AS cci_cnt,
+               COUNT(consec_up_days) AS consec_cnt
+        FROM stock_daily_snapshot
+        WHERE trade_date = :target_date AND market = :market
+    """), {'target_date': target_date, 'market': market}).mappings().one()
+
+    total = int(row['total'] or 0)
+    if total == 0:
+        raise RuntimeError(f"宽表契约断言失败: {market} {target_date} 无快照数据")
+
+    covered = int(row['cci_cnt'] or 0)
+    if covered / total < CCI_MIN_COVERAGE:
+        raise RuntimeError(
+            f"CCI 覆盖率断言失败: {market} {target_date} 仅 {covered}/{total}"
+            f"（要求 >= {CCI_MIN_COVERAGE:.0%}）"
+        )
+    if int(row['consec_cnt'] or 0) != total:
+        raise RuntimeError(
+            f"consec_up_days 完整性断言失败: {market} {target_date} "
+            f"{row['consec_cnt']}/{total}"
+        )
+
+    # 区分两类合法 NaN 与真实计算失败：
+    #   insufficient: 近 40 日不足 14 根 K 线（次新股/长期停牌）→ 合法
+    #   flat:         K 线足够但 14 日 TP 无波动（MD=0，CCI 分母为 0）→ 合法
+    #   illegal:      K 线足够且有波动，却仍未算出 CCI → 计算/写入失败，必须拦截
+    miss = session.execute(text("""
+        WITH win AS (
+            SELECT code,
+                   (high::numeric + low::numeric + close::numeric) / 3.0 AS tp,
+                   ROW_NUMBER() OVER (PARTITION BY code ORDER BY trade_date DESC) AS rn
+            FROM stock_quotes
+            WHERE cycle = '1d' AND market = :market
+              AND trade_date <= :target_date
+              AND trade_date >= CAST(:target_date AS DATE) - INTERVAL '40 days'
+        ),
+        stats AS (
+            SELECT code, COUNT(*) AS n, AVG(tp) AS ma
+            FROM win WHERE rn <= 14 GROUP BY code
+        ),
+        dev AS (
+            SELECT w.code, AVG(ABS(w.tp - s.ma)) AS md
+            FROM win w JOIN stats s ON w.code = s.code
+            WHERE w.rn <= 14 GROUP BY w.code
+        )
+        SELECT
+            COUNT(*) FILTER (WHERE COALESCE(st.n, 0) < 14) AS insufficient,
+            COUNT(*) FILTER (WHERE COALESCE(st.n, 0) >= 14 AND d.md = 0) AS flat,
+            COUNT(*) FILTER (
+                WHERE COALESCE(st.n, 0) >= 14 AND (d.md IS NULL OR d.md <> 0)
+            ) AS illegal
+        FROM stock_daily_snapshot s
+        LEFT JOIN stats st ON st.code = s.code
+        LEFT JOIN dev d ON d.code = s.code
+        WHERE s.trade_date = :target_date AND s.market = :market AND s.cci IS NULL
+    """), {'target_date': target_date, 'market': market}).mappings().one()
+
+    illegal = int(miss['illegal'] or 0)
+    if illegal > 0:
+        raise RuntimeError(
+            f"CCI 非法空值断言失败: {market} {target_date} 有 {illegal} 行"
+            f"K线足够且有波动却未算出 CCI"
+        )
+
+    logger.info(
+        f"  ✓ 契约断言通过: 布尔字段 {actual_bool} 个, CCI {covered}/{total} "
+        f"(不足14根 {int(miss['insufficient'] or 0)}, MD=0 {int(miss['flat'] or 0)}, "
+        f"非法 0), consec_up_days {row['consec_cnt']}/{total}"
+    )
 
 
 def _update_tech_patterns(session: Session, target_date: str, market: str = 'cn'):

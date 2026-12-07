@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS stock_daily_snapshot (
     boll_upper NUMERIC(10, 2),          -- 布林带上轨
     boll_mid NUMERIC(10, 2),            -- 布林带中轨
     boll_lower NUMERIC(10, 2),          -- 布林带下轨
+    cci NUMERIC(10, 2),                 -- CCI顺势指标（14日）
     
     -- 状态标记字段（ETL 计算）
     is_st BOOLEAN DEFAULT FALSE,        -- 是否ST股票

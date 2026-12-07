@@ -80,6 +80,7 @@ class StockDailySnapshot(Base):
     boll_lower = Column(Numeric(10, 2), comment='布林带下轨')
     volume_ratio = Column(Numeric(8, 2), comment='量比')
     vol_ratio_5 = Column(Numeric(8, 2), comment='5日量比')
+    cci = Column(Numeric(10, 2), comment='CCI指标（14日）')
     
     # 资金流向
     net_mf_amount = Column(Numeric(18, 2), comment='净流入（万元）')

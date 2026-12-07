@@ -116,18 +116,6 @@ class StockResponse(BaseModel):
     amount: Optional[Decimal] = Field(None, description="成交额（元）", ge=0)
     volume_ratio: Optional[Decimal] = Field(None, description="量比")
     vol_ratio_5: Optional[Decimal] = Field(None, description="5日量比")
-    net_mf_vol: Optional[Decimal] = Field(None, description="净流入量（手）")
-    net_mf_amount: Optional[Decimal] = Field(None, description="净流入额（元）")
-
-    # --- 详细资金流向字段 ---
-    buy_sm_amount: Optional[Decimal] = Field(None, description="小单买入（万元）")
-    sell_sm_amount: Optional[Decimal] = Field(None, description="小单卖出（万元）")
-    buy_md_amount: Optional[Decimal] = Field(None, description="中单买入（万元）")
-    sell_md_amount: Optional[Decimal] = Field(None, description="中单卖出（万元）")
-    buy_lg_amount: Optional[Decimal] = Field(None, description="大单买入（万元）")
-    sell_lg_amount: Optional[Decimal] = Field(None, description="大单卖出（万元）")
-    buy_elg_amount: Optional[Decimal] = Field(None, description="特大单买入（万元）")
-    sell_elg_amount: Optional[Decimal] = Field(None, description="特大单卖出（万元）")
 
     change: Optional[Decimal] = Field(None, description="涨跌额（元）")
     change_pct: Optional[Decimal] = Field(None, description="涨跌幅（%）")

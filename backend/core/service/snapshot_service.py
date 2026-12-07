@@ -89,12 +89,12 @@ HISTORY_SNAPSHOT_FIELDS: Tuple[str, ...] = (
     "change", "change_pct", "turnover_rate", "volume_ratio", "vol_ratio_5",
     # 技术指标
     "ma5", "ma10", "ma20", "ma60", "v_ma5",
-    "rsi_6", "rsi_12", "rsi_24", "dif", "dea", "macd",
+    "rsi_6", "rsi_12", "rsi_24", "dif", "dea", "macd", "cci",
     "boll_upper", "boll_mid", "boll_lower",
     "kdj_k", "kdj_d", "kdj_j",
     # 估值/基本面（含 stock_daily_basic 同步字段，宽表已合并）
     "pe", "pe_ttm", "pb", "ps", "ps_ttm", "dv_ratio", "dv_ttm",
-    "market_cap", "circ_mv", "float_share", "net_mf_amount",
+    "market_cap", "circ_mv", "float_share",
     # K 线形态（TA-Lib，宽表 boolean 化）
     "pattern_hammer", "pattern_morning_star", "pattern_evening_star",
     "pattern_bullish_engulfing", "pattern_bearish_engulfing",

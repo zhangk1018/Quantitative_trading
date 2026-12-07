@@ -11,7 +11,12 @@
  * - 单元格长度截断
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { exportToCsv } from '@/features/stock-picker/utils/screener';
+import {
+  exportToCsv,
+  SCREENER_EXPORT_BASE_COLUMNS,
+  SCREENER_EXPORT_COLUMNS_WITH_SCORE,
+  validateScreenerExportColumns,
+} from '@/features/stock-picker/utils/screener';
 
 /** 保存原生 Blob 引用，避免 mock 内递归调用 */
 const RealBlob = globalThis.Blob;
@@ -238,5 +243,46 @@ describe('exportToCsv', () => {
     );
 
     expect(capturedDownload).toBe('stock_screener_20260703.csv');
+  });
+});
+
+// ---------- 选股导出行列数契约（2026-12-07 验收） ----------
+describe('选股导出列数契约', () => {
+  let mock: ReturnType<typeof setupCsvMock>;
+
+  beforeEach(() => {
+    mock = setupCsvMock();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const makeItem = (columns: number) =>
+    Object.fromEntries(Array.from({ length: columns }, (_, i) => [`f${i}`, i]));
+
+  it('普通选股导出为 75 列', () => {
+    const result = validateScreenerExportColumns([makeItem(SCREENER_EXPORT_BASE_COLUMNS)]);
+    expect(result).toMatchObject({ ok: true, actual: 75, expected: 75, hasCustomScore: false });
+  });
+
+  it('自编指标结果含 custom_score 时为 76 列', () => {
+    const item = { ...makeItem(SCREENER_EXPORT_COLUMNS_WITH_SCORE - 1), custom_score: 88.5 };
+    const result = validateScreenerExportColumns([item]);
+    expect(result).toMatchObject({ ok: true, actual: 76, expected: 76, hasCustomScore: true });
+  });
+
+  it('列数不符时报告异常', () => {
+    const bad = { ...makeItem(74), custom_score: 1 };
+    expect(validateScreenerExportColumns([bad]).ok).toBe(false);
+  });
+
+  it('导出的 CSV 表头确为 76 列', async () => {
+    const item = { ...makeItem(SCREENER_EXPORT_COLUMNS_WITH_SCORE - 1), custom_score: 88.5 };
+    exportToCsv([item]);
+
+    const content = (await mock.getCsvContent()).replace(/^\uFEFF/, '');
+    const header = content.split('\r\n')[0];
+    expect(header.split(',')).toHaveLength(SCREENER_EXPORT_COLUMNS_WITH_SCORE);
   });
 });

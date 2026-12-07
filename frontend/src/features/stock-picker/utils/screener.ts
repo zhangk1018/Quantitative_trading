@@ -216,6 +216,28 @@ export function formatPrice(value: number | null | undefined): string {
   return Number(value).toFixed(priceDecimals(value));
 }
 
+// ==================== 导出行数/列数契约 ====================
+/**
+ * 选股导出字段数契约（2026-12-07 验收口径）：
+ * - 普通选股：StockResponse 75 个字段；
+ * - 自编指标（v3）结果额外携带 custom_score：76 个字段。
+ * 历史口径误记为 75（把 custom_score 漏算），这里固化常量并由导出前断言兜底。
+ */
+export const SCREENER_EXPORT_BASE_COLUMNS = 75;
+export const SCREENER_EXPORT_COLUMNS_WITH_SCORE = 76;
+
+export function validateScreenerExportColumns<T extends Record<string, any>>(
+  items: T[],
+): { ok: boolean; actual: number; expected: number; hasCustomScore: boolean } {
+  const first = items[0] ?? {};
+  const hasCustomScore = Object.prototype.hasOwnProperty.call(first, 'custom_score');
+  const expected = hasCustomScore
+    ? SCREENER_EXPORT_COLUMNS_WITH_SCORE
+    : SCREENER_EXPORT_BASE_COLUMNS;
+  const actual = Object.keys(first).length;
+  return { ok: actual === expected, actual, expected, hasCustomScore };
+}
+
 // ==================== CSV 导出（修复资源泄漏） ====================
 export function exportToCsv<T extends Record<string, any>>(
   items: T[],

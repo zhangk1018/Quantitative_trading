@@ -36,6 +36,37 @@ MAX_BACKUPS = 3
 # 支持的市场（与 stock_daily_snapshot.market 列取值对齐）
 SUPPORTED_MARKETS = ("cn", "hk", "us")
 
+# 导出契约（2026-12-07 选股导出缺陷）：
+# 布尔字段数必须恒为 27；关键数值列覆盖率不得低于阈值，否则导出直接失败，
+# 避免「整列空值」再次流入前端 CSV。
+EXPECTED_BOOL_COLUMN_COUNT = 27
+REQUIRED_NON_NULL_COVERAGE = {
+    "cci": 0.8,             # 次新股/长期停牌不足 14 日可为空
+    "consec_up_days": 0.99,
+}
+
+
+def _validate_export_contract(df: pd.DataFrame, market: str) -> dict:
+    """校验导出宽表的字段契约，失败抛 RuntimeError（由调用方转为导出失败）。"""
+    bool_cols = [c for c in df.columns if pd.api.types.is_bool_dtype(df[c])]
+    if len(bool_cols) != EXPECTED_BOOL_COLUMN_COUNT:
+        raise RuntimeError(
+            f"[{market}] 布尔字段数断言失败: 实际 {len(bool_cols)}，"
+            f"期望 {EXPECTED_BOOL_COLUMN_COUNT}（{sorted(bool_cols)}）"
+        )
+
+    coverage = {}
+    for col, min_cov in REQUIRED_NON_NULL_COVERAGE.items():
+        if col not in df.columns:
+            raise RuntimeError(f"[{market}] 导出契约缺列: {col}")
+        cov = float(df[col].notna().mean()) if len(df) else 0.0
+        coverage[col] = round(cov, 4)
+        if cov < min_cov:
+            raise RuntimeError(
+                f"[{market}] {col} 覆盖率断言失败: {cov:.2%} < {min_cov:.0%}"
+            )
+    return {"bool_columns": len(bool_cols), "coverage": coverage}
+
 
 def _validate_market(market: str) -> str:
     """校验市场标识，返回小写标准化后的值。"""
@@ -174,6 +205,9 @@ def export_to_parquet(market: str = 'cn') -> bool:
                 print(f'TASK_RESULT:{json.dumps({"rows_affected": 0, "extra_metrics": {"error": "no_data", "date": str(latest_date)}})}')
                 return False
 
+            # 契约断言：字段数 + 关键列覆盖率，失败即中止导出
+            contract = _validate_export_contract(df, market)
+
             # 转换日期格式为YYYYMMDD
             df['trade_date'] = df['trade_date'].apply(lambda x: x.strftime('%Y%m%d') if x else '')
 
@@ -198,7 +232,8 @@ def export_to_parquet(market: str = 'cn') -> bool:
         return False
 
     # 导出成功：写入 task_run_log
-    extra = {"columns": len(df.columns), "date": str(latest_date), "market": market}
+    extra = {"columns": len(df.columns), "date": str(latest_date), "market": market,
+             "contract": contract}
     _write_task_run_log(engine, "success", str(latest_date), len(df), extra_metrics=extra,
                         market=market)
 

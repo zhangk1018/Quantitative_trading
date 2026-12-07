@@ -1,7 +1,7 @@
 import { useState, useCallback, useMemo } from 'react';
 import { App } from 'antd';
 import { useScreenerDispatch, useScreenerSelector } from '../context/ScreenerContext';
-import { exportToCsv, exportToTxt } from '../utils/screener';
+import { exportToCsv, exportToTxt, validateScreenerExportColumns } from '../utils/screener';
 import { useSelection } from './useSelection';
 import { useWatchlistAdd } from './useWatchlistAdd';
 import { useStrategyUI } from './useStrategyUI';
@@ -51,6 +51,15 @@ export function useStockPickerActions(
   const handleExport = useCallback((format: 'csv' | 'txt') => {
     if (items.length === 0) {
       message.warning('暂无可导出的数据，请先选股');
+      return;
+    }
+    const contract = validateScreenerExportColumns(items);
+    if (!contract.ok) {
+      console.error(
+        `[导出] 列数契约异常: 实际 ${contract.actual}，期望 ${contract.expected}`
+        + `（custom_score=${contract.hasCustomScore}）`,
+      );
+      message.error(`导出字段契约异常：实际 ${contract.actual} 列，期望 ${contract.expected} 列`);
       return;
     }
     if (format === 'csv') {

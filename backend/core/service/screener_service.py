@@ -169,10 +169,6 @@ class ScreenerService:
                 "float_share": {"label": "流通股", "type": "range", "unit": "万股"},
                 "total_share": {"label": "总股本", "type": "range", "unit": "万股"},
             },
-            "fund_flow": {
-                "net_mf_amount": {"label": "净流入额", "type": "range", "unit": "万元"},
-                "net_mf_vol": {"label": "净流入量", "type": "range", "unit": "手"},
-            },
             "pattern": {
                 "pattern_hammer": {"label": "锤子线", "type": "binary"},
                 "pattern_inv_hammer": {"label": "倒锤子线", "type": "binary"},
@@ -495,6 +491,7 @@ class ScreenerService:
                 parsed_date = datetime.datetime.strptime(raw_date, "%Y%m%d").date()
             except ValueError:
                 parsed_date = datetime.date.today()
+            consec_days = self._to_int(row.get("consec_up_days")) or 0
             stocks.append(StockResponse(
                 stock_code=code_val,
                 stock_name=str(row.get("stock_name", "")),
@@ -527,17 +524,6 @@ class ScreenerService:
                 float_share=self._to_decimal(row.get("float_share")),
                 volume_ratio=self._to_decimal(row.get("volume_ratio")),
                 vol_ratio_5=self._to_decimal(row.get("vol_ratio_5")),
-                net_mf_amount=self._to_decimal(row.get("net_mf_amount")),
-                net_mf_vol=self._to_decimal(row.get("net_mf_vol")),
-                # 详细资金流向
-                buy_sm_amount=self._to_decimal(row.get("buy_sm_amount")),
-                sell_sm_amount=self._to_decimal(row.get("sell_sm_amount")),
-                buy_md_amount=self._to_decimal(row.get("buy_md_amount")),
-                sell_md_amount=self._to_decimal(row.get("sell_md_amount")),
-                buy_lg_amount=self._to_decimal(row.get("buy_lg_amount")),
-                sell_lg_amount=self._to_decimal(row.get("sell_lg_amount")),
-                buy_elg_amount=self._to_decimal(row.get("buy_elg_amount")),
-                sell_elg_amount=self._to_decimal(row.get("sell_elg_amount")),
                 # 技术指标
                 ma5=self._to_decimal(row.get("ma5")),
                 ma10=self._to_decimal(row.get("ma10")),
@@ -587,10 +573,10 @@ class ScreenerService:
                 break_high_60=self._to_bool(row.get("break_high_60")),
                 break_high_120=self._to_bool(row.get("break_high_120")),
                 break_high_250=self._to_bool(row.get("break_high_250")),
-                # 连续
-                consec_up_3=self._to_bool(row.get("consec_up_3")),
-                consec_up_5=self._to_bool(row.get("consec_up_5")),
-                consec_up_days=self._to_int(row.get("consec_up_days")),
+                # 连续：flag 统一由 consec_up_days 派生，避免库内 flag 缺失/矛盾
+                consec_up_3=consec_days >= 3,
+                consec_up_5=consec_days >= 5,
+                consec_up_days=consec_days,
                 # 状态标记
                 is_st=self._to_bool(row.get("is_st")),
                 is_new=self._to_bool(row.get("is_new")),
