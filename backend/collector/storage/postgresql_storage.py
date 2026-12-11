@@ -412,6 +412,19 @@ class PostgreSQLStorage(BaseStorage):
                         CREATE TABLE IF NOT EXISTS {} PARTITION OF stock_quotes
                         FOR VALUES FROM (%s) TO (%s)
                     """).format(sql.Identifier(f"stock_quotes_{year}")), (f"{year}-01-01", f"{year+1}-01-01"))
+
+                    # 新建分区同步创建监控复合索引（空分区，秒级）；已有分区由
+                    # scripts/create_monitor_indexes.py 并发补齐。
+                    cur.execute(
+                        "SELECT 1 FROM information_schema.columns "
+                        "WHERE table_name = %s AND column_name = 'market'",
+                        (f"stock_quotes_{year}",),
+                    )
+                    if cur.fetchone():
+                        cur.execute(sql.SQL("CREATE INDEX IF NOT EXISTS {} ON {} (market, cycle, trade_date)").format(
+                            sql.Identifier(f"stock_quotes_{year}_market_cycle_date_idx"),
+                            sql.Identifier(f"stock_quotes_{year}"),
+                        ))
                 except errors.DuplicateTable:
                     pass
 

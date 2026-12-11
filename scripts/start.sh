@@ -70,7 +70,7 @@ is_our_process() {
     local comm=$(ps -p "$pid" -o comm= 2>/dev/null || true)
     [[ -z "$comm" ]] && return 1
     # 允许的进程名
-    [[ ! "$comm" =~ ^(python|uvicorn|node|npm) ]] && return 1
+    [[ ! "$comm" =~ ^([Pp]ython|uvicorn|node|npm) ]] && return 1
     local args=$(ps -p "$pid" -o args= 2>/dev/null || true)
     # 检查是否包含项目路径或关键词
     [[ "$args" != *"$BACKEND_DIR"* && "$args" != *"$FRONTEND_DIR"* && "$args" != *"quant"* ]] && return 1
@@ -230,67 +230,109 @@ stop_database() {
     return 1
 }
 
-# ---- 后端启动（launchd com.quant.backend 管理，KeepAlive 常驻）----
-BACKEND_PLIST="$HOME/Library/LaunchAgents/com.quant.backend.plist"
+# ---- 后端启动（launchd 按需：keeper:8000 -> backend:8001）----
+BACKEND_LABEL="com.quant.backend"
+KEEPER_LABEL="com.quant.backend-keeper"
+BACKEND_PLIST="$HOME/Library/LaunchAgents/$BACKEND_LABEL.plist"
+# 注意：plist 文件名沿用 underscore，label 为 hyphen（与 load_launchd_plists.sh 保持一致）
+KEEPER_PLIST="$HOME/Library/LaunchAgents/com.quant.backend_keeper.plist"
+BACKEND_INTERNAL_PORT=8001
+
+service_loaded() {
+    launchctl list "$1" >/dev/null 2>&1
+}
+
+load_service() {
+    local label=$1 plist=$2
+    if ! service_loaded "$label"; then
+        launchctl load -w "$plist" 2>/dev/null || true
+    fi
+}
+
+bootout_service() {
+    local label=$1 plist=${2:-}
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    if [ -n "$plist" ]; then
+        launchctl unload "$plist" 2>/dev/null || true
+    fi
+}
+
+wait_port_closed() {
+    local port=$1 timeout=${2:-10} waited=0
+    while [ "$waited" -lt "$timeout" ]; do
+        if ! is_port_in_use "$port"; then return 0; fi
+        sleep 1; waited=$((waited + 1))
+    done
+    return 1
+}
+
+stop_pid_on_port() {
+    local port=$1 pid
+    pid=$(find_pid_by_port "$port")
+    if [ -n "$pid" ]; then
+        if ! is_our_process "$pid"; then
+            log_warn "端口 $port 被非本项目进程占用 (PID: $pid)，跳过强制终止"
+            return 1
+        fi
+        log_warn "端口 $port 仍被占用 (PID: $pid)，强制终止..."
+        kill "$pid" 2>/dev/null || true
+        sleep 2
+        if is_port_in_use "$port"; then
+            kill -9 "$pid" 2>/dev/null || true
+        fi
+    fi
+    return 0
+}
 
 dev_start_backend() {
-    log_info "启动后端服务（launchd com.quant.backend 管理，KeepAlive 常驻）..."
+    log_info "启动后端（keeper:8000 按需拉起 backend:8001）..."
 
     # 启动前确保数据库可用
     start_database || return 1
 
-    # 后端由 launchd 管理：端口已监听则确认健康
-    if is_port_in_use "$BACKEND_PORT"; then
-        log_ok "后端已在运行（launchd com.quant.backend 管理）"
-        wait_for_health "http://localhost:$BACKEND_PORT/health" "$BACKEND_HEALTH_TIMEOUT" "后端" || true
-        return 0
-    fi
+    load_service "$KEEPER_LABEL" "$KEEPER_PLIST"
+    load_service "$BACKEND_LABEL" "$BACKEND_PLIST"
+    launchctl kickstart "gui/$(id -u)/$KEEPER_LABEL" 2>/dev/null || true
 
-    # 端口未监听：等待 launchd KeepAlive 拉起
-    if wait_for_port "$BACKEND_PORT" "$BACKEND_START_TIMEOUT" "后端"; then
-        wait_for_health "http://localhost:$BACKEND_PORT/health" "$BACKEND_HEALTH_TIMEOUT" "后端" || true
-        log_ok "后端服务已就绪（launchd KeepAlive 监督中）"
-        return 0
+    if ! bash "$SCRIPT_DIR/scripts/backend_lifecycle.sh" ensure; then
+        log_err "后端拉起失败，请查看 logs/backend/keeper.log"
+        return 1
     fi
-
-    log_err "后端未运行。请先加载 launchd 服务:"
-    log_err "  launchctl load -w $BACKEND_PLIST"
-    return 1
+    wait_for_health "http://localhost:$BACKEND_PORT/health" "$BACKEND_HEALTH_TIMEOUT" "后端" || true
+    log_ok "后端就绪（对外 8000，内部 8001）"
 }
 
 dev_stop_backend() {
-    log_info "后端由 launchd com.quant.backend 管理（KeepAlive），kill 无法停止。"
-    log_info "如需停止后端，请执行:"
-    echo "  launchctl unload $BACKEND_PLIST"
+    log_info "停止后端（先停 keeper，防止被自动拉起）..."
+    bootout_service "$KEEPER_LABEL" "$KEEPER_PLIST"
+    bootout_service "$BACKEND_LABEL" "$BACKEND_PLIST"
+    wait_port_closed "$BACKEND_PORT" 10 || stop_pid_on_port "$BACKEND_PORT"
+    wait_port_closed "$BACKEND_INTERNAL_PORT" 10 || stop_pid_on_port "$BACKEND_INTERNAL_PORT"
+    log_ok "后端已停止（8000/8001 已释放）"
 }
 
 # ---- 前端启动（launchd com.quant.frontend 管理，KeepAlive 常驻）----
-FRONTEND_PLIST="$HOME/Library/LaunchAgents/com.quant.frontend.plist"
+FRONTEND_LABEL="com.quant.frontend"
+FRONTEND_PLIST="$HOME/Library/LaunchAgents/$FRONTEND_LABEL.plist"
 
 dev_start_frontend() {
-    log_info "启动前端服务（launchd com.quant.frontend 管理，KeepAlive 常驻）..."
+    log_info "启动前端服务（launchd com.quant.frontend）..."
+    load_service "$FRONTEND_LABEL" "$FRONTEND_PLIST"
+    launchctl kickstart "gui/$(id -u)/$FRONTEND_LABEL" 2>/dev/null || true
 
-    # 前端由 launchd 管理：端口已监听则视为就绪
-    if is_port_in_use "$FRONTEND_PORT"; then
-        log_ok "前端已在运行（launchd com.quant.frontend 管理）"
-        return 0
-    fi
-
-    # 端口未监听：等待 launchd KeepAlive 拉起
     if wait_for_port "$FRONTEND_PORT" "$FRONTEND_START_TIMEOUT" "前端"; then
-        log_ok "前端服务已就绪（launchd KeepAlive 监督中）"
+        log_ok "前端服务已就绪"
         return 0
     fi
-
-    log_err "前端未运行。请先加载 launchd 服务:"
-    log_err "  launchctl load -w $FRONTEND_PLIST"
+    log_err "前端未启动，请查看 logs/frontend/quant_frontend.log"
     return 1
 }
 
 dev_stop_frontend() {
-    log_info "前端由 launchd com.quant.frontend 管理（KeepAlive），kill 无法停止。"
-    log_info "如需停止前端，请执行:"
-    echo "  launchctl unload $FRONTEND_PLIST"
+    log_info "停止前端服务..."
+    bootout_service "$FRONTEND_LABEL" "$FRONTEND_PLIST"
+    wait_port_closed "$FRONTEND_PORT" 10 || stop_pid_on_port "$FRONTEND_PORT"
+    log_ok "前端已停止（5173 已释放）"
 }
 
 # ---- 状态与组合命令 ----
@@ -298,29 +340,38 @@ dev_status() {
     echo -e "${YELLOW}============================================${NC}"
     echo -e "${YELLOW}  服务状态（开发模式）${NC}"
     echo -e "${YELLOW}============================================${NC}"
-    local bp=$(check_pid "$BACKEND_PID_FILE" "$BACKEND_PORT")
-    echo -n "后端服务: "
-    if [ -n "$bp" ]; then
-        echo -e "${GREEN}✅ 运行中 (PID: $bp, 端口: $BACKEND_PORT)${NC}"
-        echo -e "       ${BLUE}ℹ️  由 launchd com.quant.backend 监督（KeepAlive 常驻）${NC}"
+    local keeper_pid=$(find_pid_by_port "$BACKEND_PORT")
+    local backend_pid=$(find_pid_by_port "$BACKEND_INTERNAL_PORT")
+    local frontend_pid=$(find_pid_by_port "$FRONTEND_PORT")
+
+    echo -n "后端 keeper: "
+    if [ -n "$keeper_pid" ]; then
+        echo -e "${GREEN}✅ 运行中 (PID: $keeper_pid, 端口: $BACKEND_PORT)${NC}"
     else
-        echo -e "${RED}❌ 未运行（请先加载: launchctl load -w $BACKEND_PLIST）${NC}"
+        echo -e "${RED}❌ 未运行${NC}"
     fi
-    local fp=$(check_pid "$FRONTEND_PID_FILE" "$FRONTEND_PORT")
-    echo -n "前端服务: "
-    if [ -n "$fp" ]; then
-        echo -e "${GREEN}✅ 运行中 (PID: $fp, 端口: $FRONTEND_PORT)${NC}"
-        echo -e "       ${BLUE}ℹ️  由 launchd com.quant.frontend 监督（KeepAlive 常驻）${NC}"
+
+    echo -n "后端服务:   "
+    if [ -n "$backend_pid" ]; then
+        echo -e "${GREEN}✅ 运行中 (PID: $backend_pid, 端口: $BACKEND_INTERNAL_PORT)${NC}"
     else
-        echo -e "${RED}❌ 未运行（请先加载: launchctl load -w $FRONTEND_PLIST）${NC}"
+        echo -e "${YELLOW}⏸ 已停止（首次访问 8000 时自动拉起）${NC}"
     fi
+
+    echo -n "前端服务:   "
+    if [ -n "$frontend_pid" ]; then
+        echo -e "${GREEN}✅ 运行中 (PID: $frontend_pid, 端口: $FRONTEND_PORT)${NC}"
+    else
+        echo -e "${RED}❌ 未运行${NC}"
+    fi
+
     echo -e "\n访问地址:\n  前端页面: http://localhost:$FRONTEND_PORT\n  后端API:  http://localhost:$BACKEND_PORT/api\n  API文档:  http://localhost:$BACKEND_PORT/docs\n  系统看板: http://localhost:$BACKEND_PORT/admin"
     echo "============================================"
 }
 
 dev_start() { dev_start_backend && dev_start_frontend; echo ""; dev_status; }
 # 仅停止前后台（不触碰数据库），供 restart 使用
-dev_stop_app() { dev_stop_backend; dev_stop_frontend; }
+dev_stop_app() { dev_stop_frontend; dev_stop_backend; }
 # stop 命令：停止前后台（数据库由 launchd 用户域管理，不在此停）
 dev_stop() {
     dev_stop_app
@@ -329,29 +380,17 @@ dev_stop() {
 }
 # restart 命令：重启前后台（数据库保持运行）
 dev_restart() {
-    # 前后端均由 launchd（用户域）管理，通过 kickstart 重启
-    if launchctl kickstart -k "gui/$(id -u)/com.quant.backend" 2>/dev/null; then
-        log_ok "已重启后端（launchd kickstart）"
-    else
-        log_info "后端由 launchd 管理，重启请执行:"
-        echo "  launchctl kickstart -k gui/$(id -u)/com.quant.backend"
-    fi
-    if launchctl kickstart -k "gui/$(id -u)/com.quant.frontend" 2>/dev/null; then
-        log_ok "已重启前端（launchd kickstart）"
-    else
-        log_info "前端由 launchd 管理，重启请执行:"
-        echo "  launchctl kickstart -k gui/$(id -u)/com.quant.frontend"
-    fi
+    dev_stop_app
     sleep 1
-    echo ""
-    dev_status
+    dev_start
 }
 
 # ---- 前台启动（调试用） ----
 dev_start_backend_fg() {
-    log_info "前台启动后端服务（调试模式）..."
-    log_warn "⚠️ 后端由 launchd com.quant.backend 管理，请先卸载服务避免端口冲突:"
-    echo "  launchctl unload $BACKEND_PLIST"
+    log_info "前台启动后端服务（调试模式，端口 8000）..."
+    log_info "先停止 keeper 与 launchd 后端，避免端口冲突..."
+    bootout_service "$KEEPER_LABEL" "$KEEPER_PLIST"
+    bootout_service "$BACKEND_LABEL" "$BACKEND_PLIST"
 
     # 启动前确保数据库可用
     start_database || return 1
@@ -380,8 +419,8 @@ dev_start_backend_fg() {
 
 dev_start_frontend_fg() {
     log_info "前台启动前端服务（调试模式）..."
-    log_warn "⚠️ 前端由 launchd com.quant.frontend 管理，请先卸载服务避免端口冲突:"
-    echo "  launchctl unload $FRONTEND_PLIST"
+    log_info "先停止 launchd 前端，避免端口冲突..."
+    bootout_service "$FRONTEND_LABEL" "$FRONTEND_PLIST"
 
     if is_port_in_use "$FRONTEND_PORT"; then
         clean_port "$FRONTEND_PORT" "$FRONTEND_PID_FILE" || return 1
