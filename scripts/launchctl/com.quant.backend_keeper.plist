@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.quant.backend-keeper</string>
+
+    <!-- 2026-12-11：轻量按需守护代理。
+         常驻监听 8000，收到请求时拉起后端 8001；空闲 20 分钟或数据任务完成后停止后端。 -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Volumes/MyData/Quantitative_trading/venv/bin/python</string>
+        <string>/Volumes/MyData/Quantitative_trading/scripts/backend_keeper.py</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Volumes/MyData/Quantitative_trading</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONPATH</key>
+        <string>/Volumes/MyData/Quantitative_trading</string>
+        <key>KEEPER_PORT</key>
+        <string>8000</string>
+        <key>BACKEND_PORT</key>
+        <string>8001</string>
+        <key>KEEPER_IDLE_TIMEOUT_SEC</key>
+        <string>1200</string>
+        <key>KEEPER_LOOP_INTERVAL_SEC</key>
+        <string>15</string>
+        <key>KEEPER_START_TIMEOUT_SEC</key>
+        <string>90</string>
+        <key>KEEPER_PROXY_TIMEOUT_SEC</key>
+        <string>600</string>
+        <key>KEEPER_PIN_TTL_SEC</key>
+        <string>28800</string>
+        <key>KEEPER_MAX_RSS_MB</key>
+        <string>3500</string>
+        <key>KEEPER_MEM_CHECK_SEC</key>
+        <string>300</string>
+    </dict>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+
+    <key>ExitTimeOut</key>
+    <integer>10</integer>
+
+    <key>StandardOutPath</key>
+    <string>/Volumes/MyData/Quantitative_trading/logs/backend/keeper.stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Volumes/MyData/Quantitative_trading/logs/backend/keeper.stderr.log</string>
+</dict>
+</plist>

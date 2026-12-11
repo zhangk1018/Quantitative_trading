@@ -5,6 +5,13 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# 2026-12-11 起废弃：后端改为 keeper 按需拉起，禁止健康检查脚本无条件重启常驻后端。
+# 保留入口做兼容：stop -> 停止后端；其余 -> 查看状态。
+case "${1:-status}" in
+    stop) exec bash "$SCRIPT_DIR/scripts/backend_lifecycle.sh" stop ;;
+    *)    exec bash "$SCRIPT_DIR/scripts/backend_lifecycle.sh" status ;;
+esac
+
 PID_FILE="/tmp/quant_backend.pid"
 BACKEND_PORT=8000
 HEALTH_LOG="$SCRIPT_DIR/logs/cron_health.log"

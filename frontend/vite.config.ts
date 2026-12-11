@@ -34,7 +34,8 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     host: true,
-    open: true,
+    // 2026-12-11：登录自启动前端时不再自动打开浏览器（此前 open:true 会拉起 /login）
+    open: false,
     proxy: {
       '/api': {
         target: 'http://localhost:8000',

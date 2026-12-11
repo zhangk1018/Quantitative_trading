@@ -167,6 +167,9 @@ const TASK_ENDPOINTS = {
 const TAB_LABELS = { cn: '沪深', hk: '港股', us: '美股' };
 let qualityLoaded = false;
 let autoRefreshTimer = null;
+// 2026-12-11：防止 2 分钟自动刷新在上一轮 11 个重查询未结束时叠加，
+// 造成请求/长查询堆积，页面长期停在「加载中」。
+let isRefreshing = false;
 // 监控接口已挂在后端认证依赖下：未登录时 fetch 一律 401。
 // 这里显式记录认证状态，用于门禁展示与自动刷新短路，避免无限「加载中」。
 let authRequired = false;
@@ -253,8 +256,16 @@ async function doLogin() {
 
 // ===== API 调用 =====
 async function fetchAPI(endpoint) {
+  // 单请求上限 120s：收盘 ETL（indicators_compute 等）期间数据库 IO 饱和，
+  // 重查询可能超过数分钟；超时后返回 null，让页面渲染已有数据/失败提示，
+  // 而不是让整个 Promise.all 永久等待。
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 120000);
   try {
-    const response = await fetch(endpoint, { credentials: 'same-origin' });
+    const response = await fetch(endpoint, {
+      credentials: 'same-origin',
+      signal: controller.signal,
+    });
     if (response.status === 401) {
       // 会话缺失/过期：直接弹登录门禁，而不是静默返回 null 让页面一直「加载中」
       showAuthGate('登录状态已失效，请重新登录后查看监控数据。');
@@ -269,8 +280,14 @@ async function fetchAPI(endpoint) {
     console.error(`API 错误 [${endpoint}]:`, result.message);
     return null;
   } catch (e) {
-    console.error(`API 请求失败 [${endpoint}]:`, e);
+    if (e.name === 'AbortError') {
+      console.warn(`API 超时 [${endpoint}]: 数据库繁忙/ETL 运行中`);
+    } else {
+      console.error(`API 请求失败 [${endpoint}]:`, e);
+    }
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -611,7 +628,7 @@ function renderCurrent() {
 
 // ===== 加载失败的兜底展示（避免面板永远停在「加载中」） =====
 function renderLoadFailure() {
-  const msg = '<div class="load-failed">⚠️ 数据加载失败：请确认后端服务正常，然后点击右上角「🔄 手动刷新」重试。</div>';
+  const msg = '<div class="load-failed">⚠️ 数据计算中或数据库繁忙（收盘 ETL 运行期间常见），请稍后点击右上角「🔄 手动刷新」重试。</div>';
   ['statusBar', 'taskChain', 'marketsSummary', 'dataSummary', 'health'].forEach(id => {
     const el = $(id);
     if (el) el.innerHTML = msg;
@@ -620,10 +637,17 @@ function renderLoadFailure() {
 
 // ===== 主刷新 =====
 async function refreshAll() {
+  // 上一轮仍在等待重查询时不叠加新一轮，避免数据库 IO 被监控自己拖垮
+  if (isRefreshing) {
+    console.warn('上一轮刷新未完成，跳过本轮自动刷新');
+    return;
+  }
+  isRefreshing = true;
   // 未登录时先探活：主站登录共享同域 Cookie，登录后无需手动重载页面
   if (authRequired) {
     if (!(await checkAuth())) {
       showAuthGate('请先登录后查看监控数据。');
+      isRefreshing = false;
       return;
     }
     hideAuthGate();
@@ -671,6 +695,7 @@ async function refreshAll() {
   } catch (e) {
     console.error('refreshAll 异常:', e);
   } finally {
+    isRefreshing = false;
     if (btn) { btn.disabled = false; btn.textContent = '🔄 手动刷新'; }
   }
 }

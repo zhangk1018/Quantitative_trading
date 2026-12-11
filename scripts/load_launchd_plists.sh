@@ -36,9 +36,13 @@ echo ""
 echo "=== 数据库（用户域 launchd，登录后自动启动，KeepAlive）==="
 launchctl load -w "$LAUNCH_AGENTS/com.quant.postgresql.plist" && echo "✅ postgresql loaded"
 
-echo "=== 后端服务（用户域 launchd，KeepAlive 常驻）==="
+echo "=== 后端服务（用户域 launchd，RunAtLoad=false / KeepAlive=false，按需拉起）==="
 echo "⚠️ 已停用 backend_watchdog.sh 与 backend.healthcheck（避免多套拉起抢端口）"
-launchctl load -w "$LAUNCH_AGENTS/com.quant.backend.plist" && echo "✅ backend loaded"
+launchctl load -w "$LAUNCH_AGENTS/com.quant.backend.plist" && echo "✅ backend loaded（不自动启动）"
+
+echo "=== 后端按需守护（用户域 launchd，KeepAlive 常驻 8000，按请求拉起后端 8001）==="
+launchctl unload "$LAUNCH_AGENTS/com.quant.backend_keeper.plist" 2>/dev/null && sleep 1
+launchctl load -w "$LAUNCH_AGENTS/com.quant.backend_keeper.plist" && echo "✅ backend keeper loaded"
 
 echo "=== 前端服务（用户域 launchd，KeepAlive 常驻，Vite 端口 5173）==="
 launchctl unload "$LAUNCH_AGENTS/com.quant.frontend.plist" 2>/dev/null && sleep 1

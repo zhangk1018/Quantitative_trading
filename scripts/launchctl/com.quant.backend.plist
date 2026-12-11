@@ -7,16 +7,35 @@
     
     <key>ProgramArguments</key>
     <array>
-        <string>/bin/bash</string>
-        <string>-c</string>
-        <string>cd /Volumes/MyData/Quantitative_trading/backend &amp;&amp; PYTHONPATH=/Volumes/MyData/Quantitative_trading/backend /Volumes/MyData/Quantitative_trading/venv/bin/python -m uvicorn core.api.main:app --host 0.0.0.0 --port 8000</string>
+        <string>/Volumes/MyData/Quantitative_trading/venv/bin/python</string>
+        <string>-m</string>
+        <string>uvicorn</string>
+        <string>core.api.main:app</string>
+        <string>--host</string>
+        <string>0.0.0.0</string>
+        <string>--port</string>
+        <string>8001</string>
     </array>
+
+    <!-- 直接 exec python，避免 /bin/bash -c 的 shell 包装：
+         launchctl kill 只杀 shell 会留下 uvicorn 孤儿进程（曾遗留 4.1GB 未释放）。 -->
+    <key>WorkingDirectory</key>
+    <string>/Volumes/MyData/Quantitative_trading/backend</string>
+
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONPATH</key>
+        <string>/Volumes/MyData/Quantitative_trading/backend</string>
+    </dict>
     
+    <!-- 2026-12-11：后端改为按需启动，禁止登录自启与常驻保活。
+         由 com.quant.backend-keeper 在收到 8000 请求时 launchctl kickstart 拉起；
+         空闲 20 分钟或数据任务 release 后由 keeper 停止，释放内存。 -->
     <key>RunAtLoad</key>
-    <true/>
+    <false/>
     
     <key>KeepAlive</key>
-    <true/>
+    <false/>
     
     <key>ThrottleInterval</key>
     <integer>10</integer>

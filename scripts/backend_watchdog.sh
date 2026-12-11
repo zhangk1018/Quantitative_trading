@@ -10,6 +10,13 @@
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$SCRIPT_DIR"
 
+# 2026-12-11 起废弃：后端改为 keeper 按需拉起，禁止常驻 watchdog 反复启动。
+# 保留入口做兼容：stop -> 停止后端；其余 -> 查看状态（不会再自动拉起常驻）。
+case "${1:-status}" in
+    stop) exec bash "$SCRIPT_DIR/scripts/backend_lifecycle.sh" stop ;;
+    *)    exec bash "$SCRIPT_DIR/scripts/backend_lifecycle.sh" status ;;
+esac
+
 PID_FILE="/tmp/quant_backend.pid"
 WATCHDOG_PID_FILE="/tmp/quant_backend_watchdog.pid"
 WATCHDOG_LOG="$SCRIPT_DIR/logs/watchdog.log"

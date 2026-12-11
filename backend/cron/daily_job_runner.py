@@ -49,6 +49,27 @@ def _get_db_engine():
         pool_recycle=3600,
     )
 
+
+BACKEND_LIFECYCLE = os.path.join(BASE_DIR, "scripts", "backend_lifecycle.sh")
+BACKEND_PIN = "daily-pipeline"
+
+
+def _backend_lifecycle(action: str, *extra: str) -> bool:
+    """数据任务期间保活量化后端；失败只告警，不阻断数据管道。"""
+    try:
+        proc = subprocess.run(
+            ["bash", BACKEND_LIFECYCLE, action, BACKEND_PIN, *extra],
+            capture_output=True, text=True, timeout=180,
+        )
+        if proc.returncode != 0:
+            print(f"[WARN] 后端生命周期 {action} 失败: {(proc.stderr or proc.stdout).strip()[:300]}")
+            return False
+        print(f"[INFO] 后端生命周期 {action} 完成")
+        return True
+    except Exception as e:
+        print(f"[WARN] 后端生命周期 {action} 异常: {e}")
+        return False
+
 # ===================== 配置项 =====================
 LOG_DIR = os.path.join(BASE_DIR, "logs", "cron")
 LOCK_FILE = os.path.join(LOG_DIR, ".daily_job_runner.lock")
@@ -589,6 +610,12 @@ def main():
             sys.exit(1)
 
     os.makedirs(LOG_DIR, exist_ok=True)
+
+    # 2026-12-11：数据下载/清洗期间保活后端；阶段3（或全量）结束后释放并停止后端。
+    pin_acquired = False
+    if not args.dry_run:
+        pin_acquired = _backend_lifecycle("acquire")
+
     # 日志保留治理：删除超过 30 天的 cron 每日任务明细日志（文件锁保证单实例，每日清理一次）
     try:
         _removed = cleanup_cron_logs(LOG_DIR, keep_days=30)
@@ -715,6 +742,8 @@ def main():
 
     finally:
         file_lock.release()
+        if pin_acquired and args.stage in (None, STAGE_DAILY_COMPUTE):
+            _backend_lifecycle("release", "--stop")
 
 if __name__ == "__main__":
     main()

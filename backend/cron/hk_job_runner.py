@@ -49,6 +49,26 @@ RETRY_INTERVAL_DEFAULT = 300  # 秒
 
 LOG_DIR = os.environ.get('LOG_DIR', os.path.join(str(BASE_DIR), 'logs'))
 
+BACKEND_LIFECYCLE = os.path.join(str(BASE_DIR), 'scripts', 'backend_lifecycle.sh')
+BACKEND_PIN = 'hk-pipeline'
+
+
+def _backend_lifecycle(action: str, *extra: str) -> bool:
+    """港股下载/清洗期间保活量化后端；失败只告警，不阻断 ETL。"""
+    try:
+        proc = subprocess.run(
+            ['bash', BACKEND_LIFECYCLE, action, BACKEND_PIN, *extra],
+            capture_output=True, text=True, timeout=180,
+        )
+        if proc.returncode != 0:
+            logger.warning(f"⚠️ 后端生命周期 {action} 失败: {(proc.stderr or proc.stdout).strip()[:300]}")
+            return False
+        logger.info(f"ℹ️ 后端生命周期 {action} 完成")
+        return True
+    except Exception as e:
+        logger.warning(f"⚠️ 后端生命周期 {action} 异常: {e}")
+        return False
+
 
 def _write_cron_detail(task_name: str, stdout_text: str) -> None:
     """将子进程完整 stdout 追加写入 logs/cron/{task}_{date}.log（与 daily_job_runner 明细治理一致）。
@@ -178,14 +198,20 @@ def main() -> None:
     """主函数：港股全链路串行执行。"""
     logger.info("=" * 70)
     logger.info(f"🚀 [港股] ETL 全链路开始（{datetime.now()}）")
+    pin_acquired = _backend_lifecycle('acquire')
     failed: List[str] = []
-    for label, args in _build_steps():
-        task_name = f"hk:{label}"
-        log_id = _log_start(task_name)
-        code = _run_script(args, label, task_name=task_name)
-        _log_end(log_id, success=(code == 0), exit_code=code, error_message=None, rows=None)
-        if code != 0:
-            failed.append(label)
+    try:
+        for label, args in _build_steps():
+            task_name = f"hk:{label}"
+            log_id = _log_start(task_name)
+            code = _run_script(args, label, task_name=task_name)
+            _log_end(log_id, success=(code == 0), exit_code=code, error_message=None, rows=None)
+            if code != 0:
+                failed.append(label)
+    finally:
+        # 清洗完成后立即释放 pin 并停止后端，释放内存
+        if pin_acquired:
+            _backend_lifecycle('release', '--stop')
     if failed:
         logger.error(f"🛑 [港股] 完成，失败步骤（已重试并告警）: {failed}")
     else:

@@ -398,14 +398,27 @@ class _CacheEntry:
     """缓存条目，带过期时间"""
     def __init__(self, data, ttl_seconds=60):
         self.data = data
-        self.expires_at = time.time() + ttl_seconds
+        self.created_at = time.time()
+        self.expires_at = self.created_at + ttl_seconds
 
     def is_valid(self):
         return time.time() < self.expires_at
 
 
-# 各端点缓存
+# 各端点缓存（2026-12-11：加容量上限，防止长期运行键值无限累积）
 _cache = {}
+_CACHE_MAX_ENTRIES = 128
+
+
+def _cache_set(key: str, entry: "_CacheEntry") -> None:
+    """写入缓存；超限时先清过期项，再淘汰最旧项。"""
+    if len(_cache) >= _CACHE_MAX_ENTRIES:
+        for k in [k for k, v in _cache.items() if not v.is_valid()]:
+            _cache.pop(k, None)
+        if len(_cache) >= _CACHE_MAX_ENTRIES:
+            oldest = min(_cache, key=lambda k: _cache[k].created_at)
+            _cache.pop(oldest, None)
+    _cache[key] = entry
 
 # 重查询端点（data-summary / task-chain / coverage-trend）的缓存 TTL。
 # 看板 monitor.html 的自动刷新间隔为 120s，TTL 必须显著大于该间隔，否则每次轮询
@@ -431,7 +444,7 @@ def _cached(key: str, ttl_seconds: int = 60):
             if entry and entry.is_valid():
                 return entry.data
             data = func(*args, **kwargs)
-            _cache[real_key] = _CacheEntry(data, ttl_seconds)
+            _cache_set(real_key, _CacheEntry(data, ttl_seconds))
             return data
         return wrapper
     return decorator
